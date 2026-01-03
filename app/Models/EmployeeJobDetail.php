@@ -19,12 +19,14 @@ class EmployeeJobDetail extends BaseModel
         'workplace',
         'work_location',
         'start_date',
+        'hire_date',
         'effective_date',
         'work_schedule',
     ];
 
     protected $casts = [
         'start_date' => 'date',
+        'hire_date' => 'date',
         'effective_date' => 'date',
     ];
 }

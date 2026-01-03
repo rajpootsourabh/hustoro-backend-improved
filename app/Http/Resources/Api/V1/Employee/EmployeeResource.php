@@ -21,7 +21,6 @@ class EmployeeResource extends JsonResource
             'phone' => $this->phone,
             'profile_image' => $this->profile_image,
             'status' => $this->status,
-            'hire_date' => $this->hire_date?->toIso8601String(),
             'created_on' => $this->createdon?->toIso8601String(),
             'modified_on' => $this->modifiedon?->toIso8601String(),
 
@@ -65,6 +64,7 @@ class EmployeeResource extends JsonResource
                     'manager_id' => $this->jobDetails->manager_id,
                     'start_date' => $this->jobDetails->start_date?->toIso8601String(),
                     'effective_date' => $this->jobDetails->effective_date?->toIso8601String(),
+                    'hire_date' => $this->jobDetails->hire_date?->toIso8601String(),
                     'work_schedule' => $this->jobDetails->work_schedule,
                 ] : null;
             }),

@@ -29,7 +29,6 @@ return new class extends Migration
             $table->string('personal_email')->unique()->nullable();
             $table->string('profile_image')->nullable();
             $table->enum('status', ['active', 'inactive', 'terminated', 'on_leave'])->default('active');
-            $table->date('hire_date')->nullable();
 
             // Audit fields
             $table->foreignId('created_by')->nullable()->constrained('users')->nullOnDelete();

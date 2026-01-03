@@ -2,14 +2,11 @@
 
 namespace App\Models;
 
-use App\Models\Relations\JobPostRelations;
-use App\Models\Scopes\JobPostScopes;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-
 
 class JobPost extends BaseModel
 {
-    use HasFactory, JobPostRelations, JobPostScopes;
+    use HasFactory;
 
     protected $fillable = [
         'company_id',
@@ -32,11 +29,56 @@ class JobPost extends BaseModel
         'currency',
         'status',
         'published_at',
+
     ];
 
     protected $casts = [
+        'published_at' => 'datetime',
         'min_salary' => 'decimal:2',
         'max_salary' => 'decimal:2',
-        'published_at' => 'datetime',
     ];
+
+    // Relationships
+    public function company()
+    {
+        return $this->belongsTo(Company::class);
+    }
+
+    public function postedBy()
+    {
+        return $this->belongsTo(User::class, 'posted_by');
+    }
+
+
+    public function jobApplications()
+    {
+        return $this->hasMany(JobApplication::class);
+    }
+
+    // Scopes
+    public function scopePublished($query)
+    {
+        return $query->where('status', 'published');
+    }
+
+    public function scopeActive($query)
+    {
+        return $query->whereIn('status', ['published', 'draft']);
+    }
+
+    // Helper methods
+    public function isPublished()
+    {
+        return $this->status === 'published';
+    }
+
+    public function isClosed()
+    {
+        return $this->status === 'closed';
+    }
+
+    public function isDraft()
+    {
+        return $this->status === 'draft';
+    }
 }

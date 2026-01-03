@@ -12,7 +12,7 @@ return new class extends Migration
         Schema::create('job_posts', function (Blueprint $table) {
             $table->id();
             $table->foreignId('company_id')->constrained()->onDelete('cascade');
-            $table->foreignId('posted_by')->constrained('employees')->onDelete('cascade');
+            $table->foreignId('posted_by')->constrained('users')->onDelete('cascade');
             $table->string('job_title');
             $table->string('job_code');
             $table->string('job_location');

@@ -32,6 +32,17 @@ class RegisterRequest extends FormRequest
             ],
             'first_name' => 'required|string|max:191',
             'last_name' => 'required|string|max:191',
+
+            // Stage configuration (matching your exact frontend structure)
+            'stage_type' => ['nullable', 'in:default,custom'],
+            'stages' => ['required_if:stage_type,custom', 'array', 'min:1'],
+            'stages.*.name' => ['required_with:stages', 'string', 'max:255'],
+            'stages.*.type' => ['required_with:stages', 'in:hiring,onboarding,offboarding'],
+            'stages.*.order' => ['required_with:stages', 'integer', 'min:1'],
+            'stages.*.documents' => ['sometimes', 'array'],
+            'stages.*.documents.*.code' => ['required_with:stages.*.documents', 'string'],
+            'stages.*.documents.*.isRequired' => ['required_with:stages.*.documents', 'boolean'],
+            'stages.*.documents.*.order' => ['required_with:stages.*.documents', 'integer', 'min:1'],
         ];
     }
 
@@ -40,6 +51,9 @@ class RegisterRequest extends FormRequest
         return [
             'company_name.unique' => 'A company with this name already exists.',
             'email.unique' => 'This email address is already registered.',
+            'stages.required_if' => 'Custom stages are required when stage_type is custom',
+            'stages.*.name.required_with' => 'Each stage must have a name',
+            'stages.*.documents.*.code.required_with' => 'Each document must have a code',
         ];
     }
 

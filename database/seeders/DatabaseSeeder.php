@@ -14,8 +14,9 @@ class DatabaseSeeder extends Seeder
             SystemDataSeeder::class,
             AdminUsersSeeder::class,
             PasswordSecuritySettingsSeeder::class,
-            EmployeeLeaveBalanceSeeder::class,
+            // EmployeeLeaveBalanceSeeder::class,
             SubscriptionPlanFeatureSeeder::class,
+            DocumentsSeeder::class
         ]);
     }
 }

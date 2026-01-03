@@ -11,15 +11,36 @@ return new class extends Migration
     {
         Schema::create('users', function (Blueprint $table) {
             $table->id();
-            $table->foreignId('company_id')->nullable()->constrained()->onDelete('cascade');
+
+            // Ownership
+            $table->foreignId('company_id')->nullable()->constrained()->cascadeOnDelete();
+
+            // Identity
             $table->string('email')->unique();
             $table->string('first_name')->nullable();
             $table->string('last_name')->nullable();
+
+            // Authentication
             $table->string('password');
+            $table->timestamp('password_changed_at')->nullable();
             $table->timestamp('email_verified_at')->nullable();
+
+            // Account state
             $table->boolean('is_active')->default(true);
+            $table->string('status')->default('active'); // active, inactive, suspended
             $table->boolean('is_system')->default(false);
+            $table->timestamp('deactivated_at')->nullable();
+
+            // Login security
             $table->timestamp('last_login_at')->nullable();
+            $table->string('last_login_ip', 45)->nullable();
+            $table->unsignedSmallInteger('failed_login_attempts')->default(0);
+            $table->timestamp('account_locked_until')->nullable();
+            $table->boolean('force_password_change')->default(false);
+            $table->timestamp('last_password_reset_at')->nullable();
+            $table->json('security_settings')->nullable();
+
+            // Tokens
             $table->rememberToken();
 
             // Audit fields
@@ -27,6 +48,13 @@ return new class extends Migration
             $table->foreignId('updated_by')->nullable()->constrained('users')->nullOnDelete();
             $table->timestamp('createdon')->default(DB::raw('CURRENT_TIMESTAMP'));
             $table->timestamp('modifiedon')->default(DB::raw('CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'));
+
+            // Indexes
+            $table->index('is_active');
+            $table->index('status');
+            $table->index('account_locked_until');
+            $table->index('password_changed_at');
+            $table->index('last_login_at');
         });
     }
 

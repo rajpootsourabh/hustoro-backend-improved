@@ -24,11 +24,8 @@ class Employee extends BaseModel
         'personal_email',
         'profile_image',
         'status',
-        'hire_date',
-    ];
-
-    protected $casts = [
-        'hire_date' => 'date',
+        'created_by',
+        'updated_by'
     ];
 
     protected static function booted()

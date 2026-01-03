@@ -6,6 +6,7 @@ use App\Models\Company;
 use App\Models\Employee;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Audit\AuditLogService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -23,122 +24,139 @@ class EmployeeUpdateService
         DB::beginTransaction();
 
         try {
-            $originalEmployeeData = $employee->toArray();
             $changes = [];
+            $auditChanges = [];
 
-            // Step 1: Update User account if email changed
+            // Step 1: Extract nested data for easier access
+            $personalDetails = $data['personal_details'] ?? [];
+            $jobDetails = $data['job_details'] ?? [];
+            $compensationDetails = $data['compensation_details'] ?? [];
+            $experienceDetails = $data['experience_details'] ?? [];
+
+            // Step 2: AUDIT LOG - Track email change (User table)
             if (isset($data['email']) && $data['email'] !== $employee->user->email) {
-                Log::info('Updating user email...', [
-                    'old_email' => $employee->user->email,
-                    'new_email' => $data['email'],
-                ]);
+                $auditChanges['email'] = [
+                    'old' => $employee->user->email,
+                    'new' => $data['email']
+                ];
 
                 $employee->user->update([
                     'email' => $data['email'],
-                    'email_verified_at' => null, // Require email verification for new email
+                    'email_verified_at' => null,
                 ]);
-                Log::info('✅ User email updated', ['user_id' => $employee->user->id]);
             }
 
-            // Step 2: Update Employee record
-            Log::info('Updating employee record...');
+            // Step 3: Prepare employee data for update
             $employeeData = [];
+            $employeeData['updated_by'] = $updatedBy->id;
 
-            // Map fields from data to employee model
-            $employeeFields = [
+            // Direct field updates for specific audit fields
+            $auditFields = ['status', 'manager_id'];
+            $otherFields = [
                 'first_name',
                 'last_name',
                 'middle_name',
                 'preferred_name',
                 'phone',
                 'personal_email',
-                'manager_id',
-                'status',
-                'hire_date',
                 'profile_image'
             ];
 
-            foreach ($employeeFields as $field) {
-                if (array_key_exists($field, $data)) {
+            // Check and update specific audit fields
+            foreach ($auditFields as $field) {
+                if (array_key_exists($field, $data) && $employee->$field != $data[$field]) {
                     $employeeData[$field] = $data[$field];
-
-                    // Track changes for logging
-                    if ($employee->$field != $data[$field]) {
-                        $changes[$field] = [
-                            'old' => $employee->$field,
-                            'new' => $data[$field]
-                        ];
-                    }
+                    $changes[$field] = [
+                        'old' => $employee->$field,
+                        'new' => $data[$field]
+                    ];
+                    $auditChanges[$field] = [
+                        'old' => $employee->$field,
+                        'new' => $data[$field]
+                    ];
                 }
             }
 
-            // Update status with additional logic
-            // (isset($data['status']) && $data['status'] !== $employee->status)
+            // Handle status separately if it has additional logic
             if (isset($data['status'])) {
                 $this->handleStatusChange($employee, $data['status'], $updatedBy);
             }
 
-            // Update employee record
+            // Check and update other non-audit fields
+            foreach ($otherFields as $field) {
+                if (array_key_exists($field, $data) && $employee->$field != $data[$field]) {
+                    $employeeData[$field] = $data[$field];
+                    $changes[$field] = [
+                        'old' => $employee->$field,
+                        'new' => $data[$field]
+                    ];
+                }
+            }
+
+            // Update employee record if there are changes
             if (!empty($employeeData)) {
-                $employeeData['updated_by'] = $updatedBy->id;
                 $employee->update($employeeData);
-                Log::info('✅ Employee record updated', ['employee_id' => $employee->id]);
             }
 
-            // Step 3: Update Employee Details
-            Log::info('Updating employee details...');
-
-            // Update personal details
-            if (
-                isset($data['gender']) || isset($data['birthdate']) || isset($data['marital_status']) ||
-                isset($data['nationality']) || isset($data['country']) || isset($data['address']) ||
-                isset($data['social_media'])
-            ) {
-                $this->updateEmployeePersonalDetails($employee, $data, $updatedBy);
+            // Step 4: Update nested details (unchanged)
+            if (!empty($personalDetails)) {
+                $this->updateEmployeePersonalDetails($employee, $personalDetails, $updatedBy);
             }
 
-            // Update job details
-            if (
-                isset($data['job_title']) || isset($data['department']) || isset($data['division']) ||
-                isset($data['employment_type']) || isset($data['workplace']) || isset($data['work_location']) ||
-                isset($data['start_date']) || isset($data['effective_date']) || isset($data['work_schedule'])
-            ) {
-                $this->updateEmployeeJobDetails($employee, $data, $updatedBy);
+            if (!empty($jobDetails)) {
+                $this->updateEmployeeJobDetails($employee, $jobDetails, $updatedBy);
             }
 
-            // Update compensation details
-            if (
-                isset($data['salary']) || isset($data['currency']) || isset($data['pay_frequency']) ||
-                isset($data['bank_name']) || isset($data['account_number']) || isset($data['iban']) ||
-                isset($data['tax_id'])
-            ) {
-                $this->updateEmployeeCompensationDetails($employee, $data, $updatedBy);
+            if (!empty($compensationDetails)) {
+                $this->updateEmployeeCompensationDetails($employee, $compensationDetails, $updatedBy);
             }
 
-            // Update experience details
-            if (
-                isset($data['education']) || isset($data['work_experience']) || isset($data['skills']) ||
-                isset($data['languages']) || isset($data['certifications']) || isset($data['resume'])
-            ) {
-                $this->updateEmployeeExperienceDetails($employee, $data, $updatedBy);
+            if (!empty($experienceDetails)) {
+                $this->updateEmployeeExperienceDetails($employee, $experienceDetails, $updatedBy);
             }
 
-            // Update emergency contacts
             if (isset($data['emergency_contacts'])) {
                 $this->updateEmployeeEmergencyContacts($employee, $data, $updatedBy);
             }
 
-            // Update legal documents
             if (isset($data['legal_documents'])) {
                 $this->updateEmployeeLegalDocuments($employee, $data, $updatedBy);
             }
 
             // Step 5: Handle manager reassignment
-            if (isset($data['manager_id']) && $data['manager_id'] !== $employee->manager_id) {
+            if (isset($data['manager_id'])) {
                 $this->validateManagerAssignment($employee, $data['manager_id']);
             }
 
-            // Step 6: Refresh the employee with all relationships
+            // Step 6: AUDIT LOG - Log the root-level changes
+            if (!empty($auditChanges)) {
+                AuditLogService::log(
+                    event: 'updated',
+                    entityType: 'employee',
+                    entityId: $employee->id,
+                    oldValues: array_map(fn($change) => $change['old'], $auditChanges),
+                    newValues: array_map(fn($change) => $change['new'], $auditChanges),
+                    meta: [
+                        'updated_by' => $updatedBy->id,
+                        'updated_by_email' => $updatedBy->email,
+                        'employee_id' => $employee->id,
+                        'employee_name' => $employee->full_name,
+                        'change_fields' => array_keys($auditChanges),
+                        'context' => 'employee_update_root_level'
+                    ],
+                    companyId: $employee->company_id,
+                    userId: $updatedBy->id,
+                    context: 'employee_management'
+                );
+
+                Log::info('Audit logged for employee update', [
+                    'employee_id' => $employee->id,
+                    'audit_changes' => array_keys($auditChanges),
+                    'updated_by' => $updatedBy->id
+                ]);
+            }
+
+            // Step 7: Refresh the employee with all relationships
             $employee->refresh();
             $employee->load([
                 'personalDetails',
@@ -155,29 +173,20 @@ class EmployeeUpdateService
             Log::info('=== EMPLOYEE UPDATE COMPLETED ===', [
                 'employee_id' => $employee->id,
                 'company_id' => $employee->company_id,
-                'changes_made' => $changes
+                'all_changes_made' => $changes,
+                'audit_changes' => $auditChanges
             ]);
-
-            // Create audit log
-            // $this->createUpdateAuditLog($employee, $originalEmployeeData, $changes, $updatedBy);
 
             return [
                 'success' => true,
                 'employee' => $employee,
                 'changes' => $changes,
+                'audit_changes' => $auditChanges,
                 'message' => 'Employee updated successfully'
             ];
         } catch (\Exception $e) {
             DB::rollBack();
-
-            Log::error('=== EMPLOYEE UPDATE FAILED ===', [
-                'error' => $e->getMessage(),
-                'updated_by' => $updatedBy->id,
-                'employee_id' => $employee->id,
-                'data' => $data
-            ]);
-
-            throw new \Exception('Employee update failed: ' . $e->getMessage());
+            throw new \Exception($e->getMessage());
         }
     }
 
@@ -452,7 +461,9 @@ class EmployeeUpdateService
 
         // Prevent manager chain loops
         if ($this->wouldCreateCircularReference($employee, $managerId)) {
-            throw new \Exception('This manager assignment would create a circular reference');
+            throw new \Exception(
+                'an employee cannot be assigned as a manager if they already report (directly or indirectly) to the same person.'
+            );
         }
     }
 

@@ -19,6 +19,7 @@ return new class extends Migration
             $table->enum('workplace', ['onsite', 'hybrid', 'remote'])->nullable();
             $table->string('work_location')->nullable();
             $table->date('start_date');
+            $table->date('hire_date')->nullable();
             $table->date('effective_date');
             $table->string('work_schedule')->nullable();
 

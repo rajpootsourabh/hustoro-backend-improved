@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Role\RoleService;
+use App\Services\User\UserAccountService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -15,7 +16,8 @@ use Illuminate\Support\Str;
 class EmployeeCreationService
 {
     public function __construct(
-        private RoleService $roleService
+        private RoleService $roleService,
+        private UserAccountService $userAccountService
     ) {}
 
     /**
@@ -32,22 +34,41 @@ class EmployeeCreationService
                 throw new \Exception('User does not belong to any company');
             }
 
-            // Step 2: Create User account
-            Log::info('Creating user account...');
-            $user = User::create([
-                'company_id' => $company->id,
-                'email' => $data['email'],
-                'password' => Hash::make(Str::random(12)),
-                'is_active' => $data['status'] == 'inactive' ? false : true,
-                'created_by' => config('system.user_id') ?? $createdBy->id,
-                'updated_by' => config('system.user_id') ?? $createdBy->id,
-                'email_verified_at' => null,
-                'is_system' => false,
-            ]);
-            Log::info('✅ User created', ['user_id' => $user->id]);
+            // Step 1a: Extract nested data for easier access
+            $personalDetails = $data['personal_details'] ?? [];
+            $jobDetails = $data['job_details'] ?? []; // This is REQUIRED for create
+            $compensationDetails = $data['compensation_details'] ?? [];
+            $experienceDetails = $data['experience_details'] ?? [];
+
+            // Step 1b: Validate required job details
+            if (empty($jobDetails)) {
+                throw new \Exception('Job details are required for employee creation');
+            }
+
+            // Step 2: Create User account using UserAccountService
+            Log::info('Creating user account using UserAccountService...');
+
+            $userResult = $this->userAccountService->createOrUpdateUserAccount(
+                [
+                    'email' => $data['email'],
+                    'first_name' => $data['first_name'],
+                    'last_name' => $data['last_name'],
+                ],
+                'employee', // Role type
+                null, // No linked entity yet (we'll link after employee creation)
+                null, // No linked type
+                [
+                    'company_id' => $company->id,
+                    'created_by' => config('system.user_id') ?? $createdBy->id,
+                    'send_welcome_email' => false,
+                    'force_password_reset' => false,
+                    'is_active' => ($data['status'] ?? 'active') !== 'inactive',
+                ]
+            );
+
+            $user = $userResult['user'];
 
             // Step 3: Create Employee record
-            Log::info('Creating employee record...');
             $employeeCode = $this->generateEmployeeCode($company);
 
             $employeeData = [
@@ -60,7 +81,7 @@ class EmployeeCreationService
                 'personal_email' => $data['personal_email'],
                 'phone' => $data['phone'] ?? null,
                 'status' => $data['status'] ?? 'active',
-                'hire_date' => $data['start_date'] ?? now(),
+                'created_by' => $createdBy->id
             ];
 
             // Add optional fields if provided
@@ -71,14 +92,14 @@ class EmployeeCreationService
             $employee = Employee::create($employeeData);
             Log::info('✅ Employee created', ['employee_id' => $employee->id]);
 
-            // Step 4: Create Employee Details
+            // Step 4: Create Employee Details (with nested data extraction)
             Log::info('Creating employee details...');
-            $this->createEmployeePersonalDetails($employee, $data);
-            $this->createEmployeeJobDetails($employee, $data, $createdBy);
-            $this->createEmployeeCompensationDetails($employee, $data);
-            $this->createEmployeeExperienceDetails($employee, $data);
-            $this->createEmployeeEmergencyContacts($employee, $data);
-            $this->createEmployeeLegalDocuments($employee, $data, $createdBy);
+            $this->createEmployeePersonalDetails($employee, $personalDetails, $createdBy);
+            $this->createEmployeeJobDetails($employee, $jobDetails, $createdBy);
+            $this->createEmployeeCompensationDetails($employee, $compensationDetails, $createdBy);
+            $this->createEmployeeExperienceDetails($employee, $experienceDetails, $createdBy);
+            $this->createEmployeeEmergencyContacts($employee, $data, $createdBy);  // emergency_contacts is at root level
+            $this->createEmployeeLegalDocuments($employee, $data, $createdBy);  // legal_documents is at root level
             Log::info('✅ All employee details created');
 
             // Step 5: Assign Role
@@ -150,7 +171,7 @@ class EmployeeCreationService
     /**
      * Create employee personal details
      */
-    private function createEmployeePersonalDetails(Employee $employee, array $data): void
+    private function createEmployeePersonalDetails(Employee $employee, array $data, User $createdBy): void
     {
         $personalData = [
             'employee_id' => $employee->id,
@@ -161,6 +182,7 @@ class EmployeeCreationService
             'country' => $data['country'] ?? null,
             'address' => $data['address'] ?? null,
             'social_media' => $data['social_media'] ?? null,
+            'created_by' => $createdBy->id
         ];
 
         $employee->personalDetails()->create($personalData);
@@ -182,7 +204,9 @@ class EmployeeCreationService
             'work_location' => $data['work_location'],
             'start_date' => $data['start_date'],
             'effective_date' => $data['effective_date'] ?? $data['start_date'],
+            'hire_date' => $data['hire_date'] ?? $data['hire_date'],
             'work_schedule' => $data['work_schedule'] ?? 'Standard Business Hours',
+            'created_by' => $createdBy->id
         ];
 
         $employee->jobDetails()->create($jobData);
@@ -192,7 +216,7 @@ class EmployeeCreationService
     /**
      * Create employee compensation details
      */
-    private function createEmployeeCompensationDetails(Employee $employee, array $data): void
+    private function createEmployeeCompensationDetails(Employee $employee, array $data, User $createdBy): void
     {
         if (isset($data['salary']) || isset($data['bank_name'])) {
             $compensationData = [
@@ -204,6 +228,7 @@ class EmployeeCreationService
                 'account_number' => $data['account_number'] ?? null,
                 'iban' => $data['iban'] ?? null,
                 'tax_id' => $data['tax_id'] ?? null,
+                'created_by' => $createdBy->id
             ];
 
             $employee->compensationDetails()->create($compensationData);
@@ -214,7 +239,7 @@ class EmployeeCreationService
     /**
      * Create employee experience details
      */
-    private function createEmployeeExperienceDetails(Employee $employee, array $data): void
+    private function createEmployeeExperienceDetails(Employee $employee, array $data, User $createdBy): void
     {
         $experienceData = [
             'employee_id' => $employee->id,
@@ -224,6 +249,7 @@ class EmployeeCreationService
             'languages' => $data['languages'] ?? null,
             'certifications' => $data['certifications'] ?? null,
             'resume' => $data['resume'] ?? null,
+            'created_by' => $createdBy->id
         ];
 
         $employee->experienceDetails()->create($experienceData);
@@ -233,7 +259,7 @@ class EmployeeCreationService
     /**
      * Create employee emergency contacts
      */
-    private function createEmployeeEmergencyContacts(Employee $employee, array $data): void
+    private function createEmployeeEmergencyContacts(Employee $employee, array $data, User $createdBy): void
     {
         if (!empty($data['emergency_contacts'])) {
             foreach ($data['emergency_contacts'] as $contact) {
@@ -244,6 +270,7 @@ class EmployeeCreationService
                     'relationship' => $contact['relationship'],
                     'address' => $contact['address'] ?? null,
                     'is_primary' => $contact['is_primary'] ?? false,
+                    'created_by' => $createdBy->id
                 ]);
             }
             Log::info('✅ Emergency contacts created', [
@@ -269,6 +296,7 @@ class EmployeeCreationService
                     'expiry_date' => $document['expiry_date'] ?? null,
                     'notes' => $document['notes'] ?? null,
                     'is_verified' => $document['is_verified'] ?? false,
+                    'created_by' => $createdBy->id
                 ];
 
                 $employee->legalDocuments()->create($legalData);

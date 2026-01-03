@@ -2,6 +2,7 @@
 
 #Priority
 # Check notification type emailqueue getting failed when registered a company- fix that
+#Needs Fix - Password case checking in RegisterRequest.php
 
 # For Logging we have 
 app/
@@ -28,3 +29,6 @@ Facade	Easy access - consistent API	Need to inject service everywhere
 Trait	Reusability - reduce boilerplate	Repeat same logging code in each class
 Queue Job	Performance - non-blocking emails	User waits for email to send
 Migration	Data persistence - historical analysis	No way to query/search past issues
+
+#Audit log Added with auto run dail - Console\Kernal
+Uses Variable From .env

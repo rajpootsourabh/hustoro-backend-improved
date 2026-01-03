@@ -48,29 +48,13 @@ class AuthController extends BaseController
      */
     public function register(RegisterRequest $request): JsonResponse
     {
-        Log::info('=== REGISTRATION START ===');
-        Log::info('Request Headers:', $request->headers->all());
-        Log::info('Request Data:', $request->all());
-        Log::info('Request URL: ' . $request->fullUrl());
-        Log::info('Request Method: ' . $request->method());
-        Log::info('Is API Request: ' . ($request->is('api/*') ? 'Yes' : 'No'));
-        Log::info('Expects JSON: ' . ($request->expectsJson() ? 'Yes' : 'No'));
-
         // Force JSON response
         $request->headers->set('Accept', 'application/json');
 
         try {
-            Log::info('Validating request...');
-
-            // This should throw ValidationException if validation fails
+            // Throw ValidationException if validation fails
             $validatedData = $request->validated();
-            Log::info('Validation passed', $validatedData);
-
-            Log::info('Calling AuthService...');
             $user = $this->authService->register($validatedData);
-
-            Log::info('Registration completed successfully');
-
             // Use the ApiResponse trait's createdResponse method
             return $this->createdResponse(
                 new UserResource($user),
@@ -88,7 +72,6 @@ class AuthController extends BaseController
                 'line' => $e->getLine(),
                 'trace' => $e->getTraceAsString()
             ]);
-
             return $this->errorResponse('Registration failed: ' . $e->getMessage(), 400);
         } finally {
             Log::info('=== REGISTRATION END ===');

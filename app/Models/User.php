@@ -451,11 +451,11 @@ class User extends Authenticatable implements JWTSubject
         // Use PasswordService to get settings
         $passwordService = app(PasswordService::class);
         $settings = $passwordService->getSecuritySettings($this);
-        
+
         if ($key) {
             return $settings[$key] ?? $default;
         }
-        
+
         return $settings;
     }
 
@@ -530,5 +530,4 @@ class User extends Authenticatable implements JWTSubject
             ->limit($limit)
             ->get();
     }
-
 }

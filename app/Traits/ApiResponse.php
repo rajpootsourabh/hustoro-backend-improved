@@ -11,26 +11,45 @@ trait ApiResponse
 {
     /**
      * Success response method.
+     * 
+     * @param mixed $data Response data
+     * @param string $message Success message
+     * @param int $status HTTP status code
+     * @param array $extra Additional data to include in response (will be merged with meta if paginated)
+     * @return JsonResponse
      */
-    protected function successResponse($data = null, string $message = '', int $status = 200): JsonResponse
+    protected function successResponse($data = null, string $message = '', int $status = 200, array $extra = []): JsonResponse
     {
         $response = [
             'success' => true,
             'message' => $message,
-            'data' => $data,
         ];
 
-        // If data is a ResourceCollection, let Laravel handle the pagination format
+        // If data is a ResourceCollection, handle pagination and formatting
         if ($data instanceof ResourceCollection) {
-            $response = $this->formatResourceCollectionResponse($data, $response);
+            $response = $this->formatResourceCollectionResponse($data, $response, $extra);
         }
         // If data is a paginator instance (not wrapped in ResourceCollection)
         elseif ($data instanceof AbstractPaginator) {
-            $response = $this->formatPaginatedResponse($data, $response);
+            $response = $this->formatPaginatedResponse($data, $response, $extra);
         }
         // If data is a JsonResource, convert it to array
         elseif ($data instanceof JsonResource) {
             $response['data'] = $data->toArray(request());
+
+            // Add extra data if provided
+            if (!empty($extra)) {
+                $response = $this->addExtraData($response, $extra);
+            }
+        }
+        // For regular data
+        else {
+            $response['data'] = $data;
+
+            // Add extra data if provided
+            if (!empty($extra)) {
+                $response = $this->addExtraData($response, $extra);
+            }
         }
 
         // Add timestamp and code
@@ -41,45 +60,40 @@ trait ApiResponse
     }
 
     /**
-     * Format ResourceCollection response (standard Laravel format)
+     * Format ResourceCollection response with pagination support
      */
-    private function formatResourceCollectionResponse(ResourceCollection $collection, array $response): array
+    private function formatResourceCollectionResponse(ResourceCollection $collection, array $response, array $extra = []): array
     {
-        // Get the response data with proper formatting
-        $data = $collection->response()->getData(true);
+        // Get the underlying paginator
+        $paginator = $collection->resource;
 
-        // Merge the data into our response format
-        if (isset($data['data'])) {
-            $response['data'] = $data['data'];
+        // If it's not a paginator, fall back to the old method
+        if (!$paginator instanceof \Illuminate\Pagination\AbstractPaginator) {
+            return $this->fallbackFormatResourceCollection($collection, $response, $extra);
         }
 
-        // Add meta if exists
-        if (isset($data['meta'])) {
-            $response['meta'] = $data['meta'];
-        }
+        // Get the transformed data from the collection
+        $response['data'] = $collection->resolve(request());
 
-        // Add links if exists
-        if (isset($data['links'])) {
-            $response['links'] = $data['links'];
-        }
-
-        return $response;
-    }
-
-    /**
-     * Format paginated response for non-ResourceCollection paginators
-     */
-    private function formatPaginatedResponse($paginator, array $response): array
-    {
-        $response['data'] = $paginator->items();
-        $response['meta'] = [
+        // Build fresh meta data from the paginator
+        $meta = [
             'current_page' => $paginator->currentPage(),
+            'from' => $paginator->firstItem(),
             'last_page' => $paginator->lastPage(),
             'per_page' => $paginator->perPage(),
-            'total' => $paginator->total(),
-            'from' => $paginator->firstItem(),
             'to' => $paginator->lastItem(),
+            'total' => $paginator->total(),
+            'path' => $paginator->path(),
         ];
+
+        // Merge custom extra data
+        if (!empty($extra)) {
+            $meta = array_merge($meta, $extra);
+        }
+
+        $response['meta'] = $meta;
+
+        // Build links
         $response['links'] = [
             'first' => $paginator->url(1),
             'last' => $paginator->url($paginator->lastPage()),
@@ -88,6 +102,122 @@ trait ApiResponse
         ];
 
         return $response;
+    }
+
+
+    /**
+     * Fallback method for non-paginated collections
+     */
+    private function fallbackFormatResourceCollection(ResourceCollection $collection, array $response, array $extra = []): array
+    {
+        // Get the resource response data
+        $resourceData = $collection->response()->getData(true);
+
+        // Extract data
+        if (isset($resourceData['data'])) {
+            $response['data'] = $resourceData['data'];
+        }
+
+        // Handle meta data
+        $meta = [];
+
+        // Add existing meta if exists
+        if (isset($resourceData['meta'])) {
+            $meta = $resourceData['meta'];
+        }
+
+        // Merge custom extra data
+        if (!empty($extra)) {
+            $meta = array_merge($meta, $extra);
+        }
+
+        // Add meta to response if not empty
+        if (!empty($meta)) {
+            $response['meta'] = $meta;
+        }
+
+        // Add links if exists
+        if (isset($resourceData['links'])) {
+            $response['links'] = $resourceData['links'];
+        }
+
+        return $response;
+    }
+
+
+    /**
+     * Format paginated response for non-ResourceCollection paginators
+     */
+    private function formatPaginatedResponse(AbstractPaginator $paginator, array $response, array $extra = []): array
+    {
+        $response['data'] = $paginator->items();
+
+        // Build meta with pagination info
+        $meta = [
+            'current_page' => $paginator->currentPage(),
+            'last_page' => $paginator->lastPage(),
+            'per_page' => $paginator->perPage(),
+            'total' => $paginator->total(),
+            'from' => $paginator->firstItem(),
+            'to' => $paginator->lastItem(),
+        ];
+
+        // Merge custom extra data into meta
+        if (!empty($extra)) {
+            foreach ($extra as $key => $value) {
+                // If the key already exists in meta, merge arrays
+                if (isset($meta[$key]) && is_array($meta[$key]) && is_array($value)) {
+                    $meta[$key] = array_merge($meta[$key], $value);
+                } else {
+                    $meta[$key] = $value;
+                }
+            }
+        }
+
+        $response['meta'] = $meta;
+
+        $response['links'] = [
+            'first' => $paginator->url(1),
+            'last' => $paginator->url($paginator->lastPage()),
+            'prev' => $paginator->previousPageUrl(),
+            'next' => $paginator->nextPageUrl(),
+        ];
+
+        return $response;
+    }
+
+    /**
+     * Add extra data to response (for non-paginated responses)
+     */
+    private function addExtraData(array $response, array $extra): array
+    {
+        foreach ($extra as $key => $value) {
+            // For root-level keys
+            if (!in_array($key, ['success', 'message', 'data', 'meta', 'links', 'timestamp', 'code'])) {
+                $response[$key] = $value;
+            }
+            // For meta data in non-paginated responses
+            elseif ($key === 'meta') {
+                if (!isset($response['meta'])) {
+                    $response['meta'] = [];
+                }
+                if (is_array($value)) {
+                    $response['meta'] = array_merge($response['meta'], $value);
+                } else {
+                    $response['meta'] = $value;
+                }
+            }
+        }
+
+        return $response;
+    }
+
+    /**
+     * Success response with extra data (alias for backward compatibility)
+     */
+    protected function successResponseWithExtra($data = null, string $message = '', array $extra = [], int $status = 200): JsonResponse
+    {
+        return $this->successResponse($data, $message, $status, $extra);
     }
 
     /**
@@ -152,9 +282,9 @@ trait ApiResponse
     /**
      * Created response (201)
      */
-    protected function createdResponse($data = null, string $message = 'Resource created successfully'): JsonResponse
+    protected function createdResponse($data = null, string $message = 'Resource created successfully', array $extra = []): JsonResponse
     {
-        return $this->successResponse($data, $message, 201);
+        return $this->successResponse($data, $message, 201, $extra);
     }
 
     /**
@@ -168,5 +298,17 @@ trait ApiResponse
             'timestamp' => now()->toIso8601String(),
             'code' => 204,
         ], 204);
+    }
+
+    /**
+     * Paginated response helper (for backward compatibility)
+     */
+    protected function paginatedResponse($paginator, string $message = '', array $extraMeta = []): JsonResponse
+    {
+        if ($paginator instanceof ResourceCollection) {
+            return $this->successResponse($paginator, $message, 200, $extraMeta);
+        }
+
+        return $this->successResponse($paginator, $message, 200, $extraMeta);
     }
 }

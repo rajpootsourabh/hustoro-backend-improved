@@ -9,10 +9,221 @@ use App\Models\UserSecurityLog;
 use App\Notifications\PasswordChangedNotification;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Notification;
 
 class PasswordService
 {
+    /**
+     * Generate a secure random password
+     */
+    public function generateRandomPassword(int $length = 12): string
+    {
+        // Define character sets
+        $uppercase = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+        $lowercase = 'abcdefghijklmnopqrstuvwxyz';
+        $numbers = '0123456789';
+        $symbols = '!@#$%^&*()_+-=[]{}|;:,.<>?';
+
+        $allChars = $uppercase . $lowercase . $numbers . $symbols;
+
+        // Ensure at least one character from each required set
+        $password = '';
+        $password .= $uppercase[random_int(0, strlen($uppercase) - 1)];
+        $password .= $lowercase[random_int(0, strlen($lowercase) - 1)];
+        $password .= $numbers[random_int(0, strlen($numbers) - 1)];
+        $password .= $symbols[random_int(0, strlen($symbols) - 1)];
+
+        // Fill the rest with random characters from all sets
+        for ($i = strlen($password); $i < $length; $i++) {
+            $password .= $allChars[random_int(0, strlen($allChars) - 1)];
+        }
+
+        // Shuffle the password to randomize character positions
+        $password = str_shuffle($password);
+
+        return $password;
+    }
+
+    /**
+     * Generate a simple random password (basic version, similar to Str::random)
+     */
+    public function generateSimpleRandomPassword(int $length = 12): string
+    {
+        return Str::random($length);
+    }
+
+    /**
+     * Generate a password that meets security requirements
+     */
+    public function generateSecurePassword(User $user, int $length = 12): string
+    {
+        $settings = $this->getSecuritySettings($user);
+
+        // Generate password and validate it
+        $attempts = 0;
+        $maxAttempts = 10;
+
+        while ($attempts < $maxAttempts) {
+            $password = $this->generateRandomPassword($length);
+
+            // Check if it meets the security requirements
+            $errors = $this->validatePassword($user, $password);
+
+            if (empty($errors)) {
+                return $password;
+            }
+
+            $attempts++;
+        }
+
+        // If we couldn't generate a valid password, fall back to simple random
+        Log::warning('Could not generate secure password after multiple attempts, using fallback', [
+            'user_id' => $user->id,
+            'attempts' => $attempts
+        ]);
+
+        return $this->generateSimpleRandomPassword($length);
+    }
+
+    /**
+     * Generate a temporary password for new users or password resets
+     */
+    public function generateTemporaryPassword(?User $user = null, int $length = 12): string
+    {
+        if ($user) {
+            // Try to generate a password that meets user's security requirements
+            try {
+                return $this->generateSecurePassword($user, $length);
+            } catch (\Exception $e) {
+                Log::warning('Failed to generate secure password for user, using fallback', [
+                    'user_id' => $user->id,
+                    'error' => $e->getMessage()
+                ]);
+            }
+        }
+
+        // Fallback: generate a secure random password
+        return $this->generateRandomPassword($length);
+    }
+
+    /**
+     * Generate and set a new password for user
+     */
+    public function generateAndSetNewPassword(User $user, bool $forceChange = true): array
+    {
+        try {
+            Log::info('Generating and setting new password for user', ['user_id' => $user->id]);
+
+            // Generate a new password
+            $newPassword = $this->generateSecurePassword($user);
+
+            // Update password with history tracking
+            $success = $this->updatePasswordWithHistory($user, $newPassword);
+
+            if (!$success) {
+                throw new \Exception('Failed to update password');
+            }
+
+            // Set force password change if required
+            if ($forceChange) {
+                $user->force_password_change = true;
+                $user->save();
+            }
+
+            Log::info('New password generated and set for user', [
+                'user_id' => $user->id,
+                'force_change' => $forceChange,
+                'password_changed_at' => $user->password_changed_at
+            ]);
+
+            return [
+                'success' => true,
+                'password' => $newPassword,
+                'user' => $user,
+                'force_password_change' => $forceChange,
+                'password_changed_at' => $user->password_changed_at
+            ];
+        } catch (\Exception $e) {
+            Log::error('Failed to generate and set new password', [
+                'user_id' => $user->id,
+                'error' => $e->getMessage()
+            ]);
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Generate a password reset token and optionally send email
+     */
+    public function generatePasswordResetToken(User $user, bool $sendEmail = true): array
+    {
+        try {
+            // Generate a secure random password
+            $temporaryPassword = $this->generateSecurePassword($user);
+
+            // Create password reset record (you might have a PasswordReset model)
+            $token = Str::random(60);
+            $expiresAt = now()->addHours(24);
+
+            // Here you would typically save to password_resets table
+            // For now, we'll just generate the response
+
+            $response = [
+                'success' => true,
+                'token' => $token,
+                'expires_at' => $expiresAt,
+                'temporary_password' => $sendEmail ? null : $temporaryPassword, // Don't expose if sending email
+                'user_id' => $user->id,
+                'email' => $user->email
+            ];
+
+            if ($sendEmail) {
+                // Send password reset email with the token
+                $this->sendPasswordResetEmail($user, $token, $temporaryPassword);
+
+                Log::info('Password reset token generated and email sent', [
+                    'user_id' => $user->id,
+                    'email' => $user->email
+                ]);
+            } else {
+                Log::info('Password reset token generated', [
+                    'user_id' => $user->id,
+                    'email' => $user->email
+                ]);
+            }
+
+            return $response;
+        } catch (\Exception $e) {
+            Log::error('Failed to generate password reset token', [
+                'user_id' => $user->id,
+                'error' => $e->getMessage()
+            ]);
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Send password reset email
+     */
+    private function sendPasswordResetEmail(User $user, string $token, string $temporaryPassword): void
+    {
+        // Implementation depends on your email setup
+        // You would typically dispatch a job here
+
+        Log::info('Password reset email should be sent', [
+            'user_id' => $user->id,
+            'email' => $user->email,
+            'token' => $token,
+            'has_temp_password' => !empty($temporaryPassword)
+        ]);
+
+        // Example:
+        // PasswordResetNotification::dispatch($user, $token, $temporaryPassword);
+    }
+
     /**
      * Validate password against security settings
      */

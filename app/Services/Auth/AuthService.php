@@ -12,7 +12,9 @@ use App\Models\User;
 use App\Models\UserSecurityLog;
 use App\Notifications\NewCompanyRegistrationNotification;
 use App\Notifications\WelcomeEmailNotification;
+use App\Services\Registration\StageSetupService;
 use App\Services\Role\RoleService;
+use App\Services\User\UserAccountService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -26,7 +28,9 @@ class AuthService
 {
     public function __construct(
         private RoleService $roleService,
-        private PasswordService $passwordService
+        private PasswordService $passwordService,
+        private RegistrationService $registrationService
+
     ) {}
 
     /**
@@ -42,22 +46,27 @@ class AuthService
             throw new \Exception('Invalid credentials');
         }
 
-        // Step 2: Check if account is already locked
+        // Step 2: Block system users
+        if ($user->is_system) {
+            throw new \Exception('This account is a system account and cannot be used to sign in.');
+        }
+
+        // Step 3: Check if account is already locked
         if ($user->isAccountLocked()) {
             throw new \Exception('Account is temporarily locked. Please try again later or contact administrator.');
         }
 
-        // Step 3: Check if user is active
+        // Step 4: Check if user is active
         if (!$user->is_active) {
             throw new \Exception('Account is deactivated. Please contact administrator.');
         }
 
-        // Step 4: Check if company is active (if user has company)
+        // Step 5: Check if company is active (if user has company)
         if ($user->company_id && (!$user->company->is_active || $user->company->status !== 'approved')) {
             throw new \Exception('Company account is not active');
         }
 
-        // Step 5: Attempt authentication
+        // Step 6: Attempt authentication
         $token = auth()->attempt($credentials);
 
         if (!$token) {
@@ -91,13 +100,13 @@ class AuthService
             }
         }
 
-        // Step 6: Login successful - reset failed attempts
+        // Step 7: Login successful - reset failed attempts
         $user->resetFailedLoginAttempts();
 
-        // Step 7: Update last login
+        // Step 8: Update last login
         $user->update(['last_login_at' => now()]);
 
-        // Step 8: Log successful login
+        // Step 9: Log successful login
         if (class_exists(UserSecurityLog::class)) {
             UserSecurityLog::logEvent($user, 'login_success', [
                 'ip_address' => request()->ip(),
@@ -113,82 +122,7 @@ class AuthService
      */
     public function register(array $data): User
     {
-        DB::beginTransaction();
-
-        try {
-            Log::info('=== STARTING REGISTRATION PROCESS ===', $data);
-
-            // Step 1: Validate required data
-            $this->validateRegistrationData($data);
-
-            // Step 2: Ensure system roles exist
-            Log::info('Checking system roles...');
-            $this->roleService->ensureSystemRolesExist();
-
-            // Step 3: Create Company
-            Log::info('Creating company...');
-            $companyData = [
-                'name' => $data['company_name'],
-                'website' => $data['company_website'],
-                'size' => $data['company_size'] ?? null,
-                'phone_number' => $data['phone_number'],
-                'company_description' => $data['company_description'] ?? null,
-                'evaluating_website' => $data['evaluating_website'],
-                'status' => 'pending',
-                'is_active' => true,
-            ];
-
-            Log::info('Company data:', $companyData);
-            $company = Company::create($companyData);
-            Log::info('✅ Company created successfully', ['company_id' => $company->id]);
-
-            // Step 4: Create User (with name fields)
-            Log::info('Creating user...');
-            $userData = [
-                'company_id' => $company->id,
-                'email' => $data['email'],
-                'password' => Hash::make($data['password']),
-                'first_name' => $data['first_name'] ?? "Company", // Make optional with fallback
-                'last_name' => $data['last_name'] ?? "Owner",   // Make optional with fallback
-                'is_active' => true,
-                'email_verified_at' => null,
-            ];
-
-            Log::info('User data:', ['email' => $userData['email'], 'company_id' => $userData['company_id']]);
-            $user = User::create($userData);
-            Log::info('✅ User created successfully', ['user_id' => $user->id]);
-
-            // Update company created_by and updated_by
-            $company->update([
-                'created_by' => $user->id,
-                'updated_by' => $user->id,
-            ]);
-
-            // Step 5: Assign Subscription and Roles
-            Log::info('Assigning subscription and roles...');
-            $this->assignDefaultSubscription($company);
-            $this->assignCompanyOwnerRole($user, $company);
-            Log::info('✅ Subscription and roles assigned successfully');
-
-            DB::commit();
-
-            // Step 6: Send email notifications (AFTER successful commit)
-            $this->sendRegistrationNotifications($user, $company);
-
-            // Reload user with all relationships
-            $user->load(['company', 'roles.permissions']);
-
-            return $user;
-        } catch (\Exception $e) {
-            DB::rollBack();
-            //throw new \Exception('Registration failed: ' . $e->getMessage());
-            SystemLogger::logError(
-                $e,
-                ['email' => $data['email'], 'company_name' => $data['company_name']],
-                ['email'], // Send email notification
-                'registration_error'
-            );
-        }
+        return $this->registrationService->registerCompanyAndOwner($data);
     }
 
     /**
@@ -404,6 +338,16 @@ class AuthService
             }
         }
 
+        // Check stage_type if provided
+        if (isset($data['stage_type']) && !in_array($data['stage_type'], ['default', 'custom'])) {
+            throw new \Exception("Invalid stage_type. Must be 'default' or 'custom'");
+        }
+
+        // Validate custom stages if provided (matching your frontend structure)
+        if (($data['stage_type'] ?? 'default') === 'custom' && !empty($data['stages'])) {
+            $this->validateCustomStages($data['stages']);
+        }
+
         // Check if company name already exists
         if (Company::where('name', $data['company_name'])->exists()) {
             throw new \Exception('Company name "' . $data['company_name'] . '" already exists');
@@ -415,10 +359,51 @@ class AuthService
         }
 
         // Use PasswordService to validate password strength
-        // This will throw exception if password doesn't meet requirements
         $this->passwordService->validatePasswordStrength($data['password']);
 
         Log::info('✅ All validation passed');
+    }
+
+
+    /**
+     * Validate custom stages data (matching your frontend structure)
+     */
+    private function validateCustomStages(array $stages): void
+    {
+        if (!is_array($stages) || count($stages) === 0) {
+            throw new \Exception('Custom stages are required when stage_type is "custom"');
+        }
+
+        foreach ($stages as $index => $stage) {
+            if (empty($stage['name'])) {
+                throw new \Exception("Stage {$index}: Name is required");
+            }
+
+            if (isset($stage['type']) && !in_array($stage['type'], ['hiring', 'onboarding', 'offboarding'])) {
+                throw new \Exception("Stage {$index}: Invalid type. Must be hiring, onboarding, or offboarding");
+            }
+
+            if (!isset($stage['order']) || !is_numeric($stage['order'])) {
+                throw new \Exception("Stage {$index}: Order is required and must be a number");
+            }
+
+            // Validate documents if provided (matching your frontend structure)
+            if (isset($stage['documents']) && is_array($stage['documents'])) {
+                foreach ($stage['documents'] as $docIndex => $doc) {
+                    if (empty($doc['code'])) {
+                        throw new \Exception("Stage {$index}, Document {$docIndex}: code is required");
+                    }
+
+                    if (!isset($doc['isRequired']) || !is_bool($doc['isRequired'])) {
+                        throw new \Exception("Stage {$index}, Document {$docIndex}: isRequired must be boolean");
+                    }
+
+                    if (!isset($doc['order']) || !is_numeric($doc['order'])) {
+                        throw new \Exception("Stage {$index}, Document {$docIndex}: order is required and must be a number");
+                    }
+                }
+            }
+        }
     }
 
 
