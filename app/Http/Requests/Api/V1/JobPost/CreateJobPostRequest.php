@@ -19,17 +19,19 @@ class CreateJobPostRequest extends FormRequest
             'job_location' => ['required', 'string', 'max:255'],
             'job_workplace' => ['required', 'in:onsite,hybrid,remote'],
             'office_location' => ['nullable', 'string', 'max:255'],
-            'description' => ['required', 'string', 'min:50'],
+            'description' => ['required', 'string', 'min:50', 'max:500'],
             'department' => ['nullable', 'string', 'max:255'],
+            'job_function' => ['required', 'string', 'max:255'],
             'employment_type' => ['nullable', 'string', 'max:255'],
             'experience_required' => ['nullable', 'string', 'max:255'],
             'education_required' => ['nullable', 'string', 'max:255'],
-            'requirements' => ['nullable', 'string'],
-            'benefits' => ['nullable', 'string'],
+            'requirements' => ['nullable', 'string','max:500'],
+            'benefits' => ['nullable', 'string','max:500'],
             'keywords' => ['nullable', 'string', 'max:500'],
             'min_salary' => ['nullable', 'numeric', 'min:0'],
             'max_salary' => ['nullable', 'numeric', 'min:0', 'gte:min_salary'],
             'currency' => ['nullable', 'string', 'size:3'],
+            'show_on_career_page' => ['nullable', 'boolean'],
         ];
     }
 

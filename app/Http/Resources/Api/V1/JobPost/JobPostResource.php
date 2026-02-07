@@ -17,6 +17,7 @@ class JobPostResource extends JsonResource
             'office_location' => $this->office_location,
             'description' => $this->description,
             'department' => $this->department,
+            'job_function' => $this->job_function,
             'employment_type' => $this->employment_type,
             'experience_required' => $this->experience_required,
             'education_required' => $this->education_required,
@@ -26,6 +27,7 @@ class JobPostResource extends JsonResource
             'min_salary' => $this->min_salary,
             'max_salary' => $this->max_salary,
             'currency' => $this->currency,
+            'show_on_career_page' => $this->show_on_career_page,
             'status' => $this->status,
             'published_at' => $this->published_at,
             'company_id' => $this->company_id,
@@ -36,13 +38,13 @@ class JobPostResource extends JsonResource
                     'email' => $this->postedBy->email,
                 ];
             }),
-            'created_at' => $this->created_at,
-            'updated_at' => $this->updated_at,
-            'application_count' => $this->when(isset($this->application_count), function () {
-                return $this->application_count;
-            }, function () {
-                return $this->whenLoaded('jobApplications', fn() => $this->jobApplications->count());
-            }),
+            'created_at' => $this->createdon,
+            'updated_at' => $this->modifiedon,
+            // 'application_count' => $this->when(isset($this->application_count), function () {
+            //     return $this->application_count;
+            // }, function () {
+            //     return $this->whenLoaded('jobApplications', fn() => $this->jobApplications->count());
+            // }),
         ];
     }
 }

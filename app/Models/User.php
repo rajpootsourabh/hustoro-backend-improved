@@ -24,36 +24,61 @@ class User extends Authenticatable implements JWTSubject
     public $timestamps = true;
 
     protected $fillable = [
+        // Ownership
         'company_id',
+
+        // Identity
         'email',
         'first_name',
         'last_name',
+
+        // Authentication
         'password',
-        'is_active',
-        'last_login_at',
-        'is_system',
-        'created_by',
-        'updated_by',
+        'email_verified_at',
         'password_changed_at',
+        'last_password_reset_at',
+        'force_password_change',
+
+        // Account state
+        'is_active',
+        'status',
+        'is_system',
+
+        // Deactivation / Reactivation
+        'deactivated_at',
+        'reactivated_at',
+        'deactivation_reason',
+        'reactivation_reason',
+
+        // Login security
+        'last_login_at',
+        'last_login_ip',
         'failed_login_attempts',
         'account_locked_until',
-        'force_password_change',
-        'last_password_reset_at',
         'security_settings',
-
     ];
 
     protected $hidden = ['password', 'remember_token'];
 
     protected $casts = [
+        // Dates
         'email_verified_at' => 'datetime',
         'last_login_at' => 'datetime',
+        'password_changed_at' => 'datetime',
+        'last_password_reset_at' => 'datetime',
+        'account_locked_until' => 'datetime',
+        'deactivated_at' => 'datetime',
+        'reactivated_at' => 'datetime',
+
+        // Booleans
         'is_active' => 'boolean',
         'is_system' => 'boolean',
-        'password_changed_at' => 'datetime',
-        'account_locked_until' => 'datetime',
-        'last_password_reset_at' => 'datetime',
         'force_password_change' => 'boolean',
+
+        // Integers
+        'failed_login_attempts' => 'integer',
+
+        // JSON
         'security_settings' => 'array',
     ];
 

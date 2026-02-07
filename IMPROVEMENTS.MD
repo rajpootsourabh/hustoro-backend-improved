@@ -4,6 +4,9 @@
 # Check notification type emailqueue getting failed when registered a company- fix that
 #Needs Fix - Password case checking in RegisterRequest.php
 
+#change name of JobPost Service to Job
+#Should we add profile pic option in user's table
+
 # For Logging we have 
 app/
 ├── Services/

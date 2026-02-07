@@ -20,6 +20,7 @@ return new class extends Migration
             $table->string('office_location')->nullable();
             $table->text('description')->nullable();
             $table->string('department')->nullable();
+            $table->string('job_function')->nullable();
             $table->string('employment_type')->nullable();
             $table->string('experience_required')->nullable();
             $table->string('education_required')->nullable();
@@ -29,6 +30,7 @@ return new class extends Migration
             $table->decimal('min_salary', 10, 2)->nullable();
             $table->decimal('max_salary', 10, 2)->nullable();
             $table->string('currency')->default('USD');
+            $table->boolean('show_on_career_page')->default(true);
             $table->enum('status', ['draft', 'published', 'closed', 'archived'])->default('draft');
             $table->timestamp('published_at')->nullable();
             // Audit fields

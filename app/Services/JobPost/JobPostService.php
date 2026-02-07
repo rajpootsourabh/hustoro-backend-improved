@@ -4,6 +4,7 @@ namespace App\Services\JobPost;
 
 use App\Models\JobPost;
 use App\Models\Company;
+use App\Models\CompanyStage;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -345,6 +346,129 @@ class JobPostService
                 'department_counts' => [],
                 'employment_type_counts' => [],
             ];
+        }
+    }
+
+    /**
+     * Get jobs with application statistics for dashboard
+     */
+    public function getJobsWithStats(int $companyId): array
+    {
+        try {
+            // Get active hiring stages
+            $stages = CompanyStage::where('company_id', $companyId)
+                ->where('is_active', true)
+                ->orderBy('stage_order', 'asc')
+                ->get(['id', 'name', 'stage_order']);
+
+
+            // Get jobs with application counts
+            $jobs = DB::table('job_posts as jp')
+                ->select([
+                    'jp.id',
+                    'jp.job_title',
+                    'jp.job_code',
+                    'jp.job_location',
+                    'jp.job_workplace',
+                    'jp.department',
+                    'jp.status',
+                    'jp.createdon',
+                    DB::raw('COUNT(ja.id) as total_candidates')
+                ])
+                ->leftJoin('job_applications as ja', function ($join) {
+                    $join->on('jp.id', '=', 'ja.job_post_id')
+                        ->where('ja.status', '=', 'active');
+                })
+                ->where('jp.company_id', $companyId)
+                ->groupBy(
+                    'jp.id',
+                    'jp.job_title',
+                    'jp.job_code',
+                    'jp.job_location',
+                    'jp.job_workplace',
+                    'jp.department',
+                    'jp.status',
+                    'jp.createdon'
+                )
+                ->orderBy('jp.createdon', 'desc')
+                ->get();
+
+            // Early return if no jobs
+            if ($jobs->isEmpty()) {
+                return [
+                    'data' => [],
+                    'total_jobs' => 0,
+                    'total_applications' => 0,
+                ];
+            }
+
+            // Get stage-wise counts for all jobs
+            $stageCounts = DB::table('job_applications as ja')
+                ->select([
+                    'ja.job_post_id',
+                    'ja.current_stage_id',
+                    'cs.name as stage_name',
+                    DB::raw('COUNT(*) as count')
+                ])
+                ->join('company_stages as cs', 'ja.current_stage_id', '=', 'cs.id')
+                ->where('ja.status', 'active')
+                ->whereIn('ja.job_post_id', $jobs->pluck('id'))
+                ->groupBy('ja.job_post_id', 'ja.current_stage_id', 'cs.name')
+                ->get()
+                ->groupBy('job_post_id');
+
+            // Format the response
+            $jobsWithStats = $jobs->map(function ($job) use ($stages, $stageCounts) {
+                $stats = [
+                    'job_id' => $job->id,
+                    'resource_count' => $job->total_candidates,
+                ];
+
+                // Add stage counts
+                $jobStageCounts = $stageCounts->get($job->id, collect());
+
+                foreach ($stages as $stage) {
+                    $stageKey = strtolower(str_replace(' ', '_', $stage->name));
+                    $stageCount = $jobStageCounts->firstWhere('current_stage_id', $stage->id);
+                    $stats[$stageKey] = $stageCount ? $stageCount->count : 0;
+                }
+
+                // Calculate active candidates
+                $activeCandidates = 0;
+                if ($stages->count() > 0) {
+                    $activeStages = $stages->slice(0, -1);
+                    foreach ($activeStages as $stage) {
+                        $stageKey = strtolower(str_replace(' ', '_', $stage->name));
+                        $activeCandidates += $stats[$stageKey] ?? 0;
+                    }
+                } else {
+                    $activeCandidates = $job->total_candidates;
+                }
+
+                $stats['active_candidates'] = $activeCandidates;
+
+                return [
+                    'job' => [
+                        'id' => $job->id,
+                        'job_title' => $job->job_title,
+                        'job_code' => $job->job_code,
+                        'job_location' => $job->job_location,
+                        'job_workplace' => $job->job_workplace,
+                        'department' => $job->department,
+                        'status' => $job->status,
+                        'createdon' => $job->createdon,
+                    ],
+                    'stats' => $stats
+                ];
+            });
+
+            return [
+                'data' => $jobsWithStats,
+                'total_jobs' => $jobs->count(),
+                'total_applications' => $jobs->sum('total_candidates'),
+            ];
+        } catch (\Exception $e) {
+            throw new \Exception('Failed to retrieve jobs with statistics: ' . $e->getMessage());
         }
     }
 

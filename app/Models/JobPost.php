@@ -18,6 +18,7 @@ class JobPost extends BaseModel
         'office_location',
         'description',
         'department',
+        'job_function',
         'employment_type',
         'experience_required',
         'education_required',
@@ -29,7 +30,7 @@ class JobPost extends BaseModel
         'currency',
         'status',
         'published_at',
-
+        'show_on_career_page',
     ];
 
     protected $casts = [
@@ -66,6 +67,12 @@ class JobPost extends BaseModel
         return $query->whereIn('status', ['published', 'draft']);
     }
 
+    public function scopeVisibleOnCareerPage($query)
+    {
+        return $query->where('show_on_career_page', true);
+    }
+
+
     // Helper methods
     public function isPublished()
     {
@@ -80,5 +87,10 @@ class JobPost extends BaseModel
     public function isDraft()
     {
         return $this->status === 'draft';
+    }
+
+    public function isVisibleOnCareerPage()
+    {
+        return $this->show_on_career_page ?? true;
     }
 }

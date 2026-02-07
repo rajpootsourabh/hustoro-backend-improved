@@ -8,11 +8,13 @@ use App\Http\Requests\Api\V1\JobPost\UpdateJobPostRequest;
 use App\Http\Requests\Api\V1\JobPost\PublishJobRequest;
 use App\Http\Resources\Api\V1\JobPost\JobPostResource;
 use App\Http\Resources\Api\V1\JobPost\JobPostCollection;
+use App\Models\CompanyStage;
 use App\Models\JobPost;
 use App\Services\JobPost\JobPostService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -260,6 +262,65 @@ class JobPostController extends BaseController
             return $this->errorResponse('Failed to retrieve job posts', 500);
         }
     }
+
+    /**
+     * Display a single job post
+     * GET /api/v1/jobs/{id}
+     */
+    public function show($id): JsonResponse
+    {
+        try {
+            $user = Auth::user();
+
+            // Find the job post with eager loading
+            $job = JobPost::where('company_id', $user->company_id)
+                ->with(['postedBy'])  // Same eager loading as index
+                ->find($id);
+
+            if (!$job) {
+                return $this->notFoundResponse('Job post not found');
+            }
+
+            // Return with custom meta data using the 4th parameter
+            return $this->successResponse(
+                new JobPostResource($job),
+                'Job post retrieved successfully',
+                200,
+                [
+                    'single_job' => true,
+                ]
+            );
+        } catch (\Exception $e) {
+            Log::error('Failed to retrieve job post', [
+                'user_id' => Auth::id(),
+                'job_id' => $id,
+                'error' => $e->getMessage()
+            ]);
+            return $this->errorResponse('Failed to retrieve job post', 500);
+        }
+    }
+
+    public function getJobsWithStats(Request $request): JsonResponse
+    {
+        try {
+            $user = Auth::user();
+            $companyId = $user->company_id;
+
+            $result = $this->jobPostService->getJobsWithStats($companyId);
+
+            return $this->successResponse(
+                $result,
+                'Jobs with stats retrieved successfully'
+            );
+        } catch (\Exception $e) {
+            Log::error('Failed to get jobs with stats', [
+                'user_id' => Auth::id(),
+                'error' => $e->getMessage()
+            ]);
+            return $this->errorResponse($e->getMessage(), 500);
+        }
+    }
+
 
     /**
      * Apply filters to query

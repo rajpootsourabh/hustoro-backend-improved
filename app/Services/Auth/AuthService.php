@@ -103,8 +103,11 @@ class AuthService
         // Step 7: Login successful - reset failed attempts
         $user->resetFailedLoginAttempts();
 
-        // Step 8: Update last login
-        $user->update(['last_login_at' => now()]);
+        // Step 8: Update last login info
+        $user->update([
+            'last_login_at' => now(),
+            'last_login_ip' => request()->ip(),
+        ]);
 
         // Step 9: Log successful login
         if (class_exists(UserSecurityLog::class)) {

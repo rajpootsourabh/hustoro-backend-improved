@@ -10,6 +10,7 @@ class Candidate extends BaseModel
 
     protected $fillable = [
         'company_id',
+        'user_id',
         'first_name',
         'last_name',
         'email',

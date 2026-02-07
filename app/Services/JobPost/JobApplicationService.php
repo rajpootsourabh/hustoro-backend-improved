@@ -207,9 +207,14 @@ class JobApplicationService
                 throw new \Exception('Target stage not found');
             }
 
-            // Record current stage before update
+            $candidate = $application->candidate;
+
+            // Check current stage (before update) for last stage check
             $fromStageId = $application->current_stage_id;
             $fromStageName = $application->current_stage_name;
+
+            // Check if moving from last stage
+            $wasAtLastStage = $this->wasAtLastStage($fromStageId, $candidate->company_id);
 
             // Update application stage
             $application->update([
@@ -234,7 +239,6 @@ class JobApplicationService
             ]);
 
             // Update candidate status if moving to specific stages
-            $candidate = $application->candidate;
             $stageName = strtolower($toStage->name);
 
             if (in_array($stageName, ['shortlisted', 'interview', 'offer', 'hired', 'rejected'])) {
@@ -244,8 +248,14 @@ class JobApplicationService
                 ]);
             }
 
-            // Check if this is the last stage in the company's pipeline
-            $this->checkAndHandleLastStage($toStage, $candidate, $application, $userId);
+            // Handle user account based on stage movement (using new methods)
+            $this->handleStageMovementUserAccount(
+                $wasAtLastStage,
+                $toStage,
+                $candidate,
+                $application,
+                $userId
+            );
 
             DB::commit();
 
@@ -267,68 +277,131 @@ class JobApplicationService
     }
 
     /**
-     * Check if the stage is the last stage and create user if needed
+     * Check if the stage is the last stage
      */
-    private function checkAndHandleLastStage(CompanyStage $stage, Candidate $candidate, JobApplication $application, $userId): void
+    private function isLastStage(CompanyStage $stage, $companyId): bool
     {
+        $companyStages = CompanyStage::where('company_id', $companyId)
+            ->orderBy('stage_order', 'asc')
+            ->get();
+
+        $lastStage = $companyStages->last();
+
+        return $lastStage && $lastStage->id === $stage->id;
+    }
+
+    /**
+     * Check if the candidate was at the last stage before moving
+     */
+    private function wasAtLastStage($stageId, $companyId): bool
+    {
+        if (!$stageId) {
+            return false;
+        }
+
+        $companyStages = CompanyStage::where('company_id', $companyId)
+            ->orderBy('stage_order', 'asc')
+            ->get();
+
+        $lastStage = $companyStages->last();
+
+        return $lastStage && $lastStage->id === $stageId;
+    }
+
+    /**
+     * Handle user account based on stage movement
+     */
+    private function handleStageMovementUserAccount(
+        bool $wasAtLastStage,
+        CompanyStage $toStage,
+        Candidate $candidate,
+        JobApplication $application,
+        $userId
+    ): void {
         try {
-            // Get all stages for the company
-            $companyStages = CompanyStage::where('company_id', $stage->company_id)
-                ->orderBy('stage_order', 'asc')
-                ->get();
+            $request = request(); // Get current request for IP/user agent
+            $isMovingToLastStage = $this->isLastStage($toStage, $candidate->company_id);
 
-            $lastStage = $companyStages->last();
-            $isLastStage = $lastStage && $lastStage->id === $stage->id;
-
-            if ($isLastStage && !$candidate->user_id) {
-                // This is the last stage and candidate doesn't have user yet
-                // Create user account
-                $this->userAccountService->createUserForExistingCandidate(
+            // Scenario 1: Moving to last stage - create user if needed
+            if ($isMovingToLastStage && !$candidate->user_id) {
+                $result = $this->userAccountService->createUserForExistingCandidate(
                     $candidate,
                     [],
                     $userId
                 );
-
-                Log::info('User account created for candidate reaching last stage', [
-                    'candidate_id' => $candidate->id,
-                    'stage_id' => $stage->id,
-                    'application_id' => $application->id,
-                ]);
-            } elseif (!$isLastStage && $candidate->user_id) {
-                // Moving back from last stage - update user status but don't delete
+            }
+            // Scenario 2: Moving away from last stage - deactivate user
+            elseif ($wasAtLastStage && !$isMovingToLastStage && $candidate->user_id) {
                 $user = $candidate->user;
-                Log::info('User account deactivated as candidate moved back from last stage', [
-                        'user_id' => $user->id,
-                        'stage_id' => $stage->id,
-                        'application_id' => $application->id,
-                    ]);
 
                 if ($user) {
-                    // Option 1: Deactivate user account (recommended)
-                    $user->update([
-                        'is_active' => false,
-                        'status' => 'inactive',
-                        'deactivated_at' => now(),
-                        'updated_by' => $userId,
-                    ]);
+                    // Optional: Check if user is already inactive
+                    if ($user->status !== 'inactive' && $user->is_active) {
+                        $this->userAccountService->deactivateUser(
+                            $user->id,
+                            $userId,
+                            'Candidate moved back from final hiring stage',
+                            $request?->ip(),
+                            $request?->userAgent()
+                        );
+                    } else {
+                        Log::debug('User already inactive, skipping deactivation', [
+                            'user_id' => $user->id,
+                            'status' => $user->status,
+                            'is_active' => $user->is_active,
+                        ]);
+                    }
+                }
+            }
+            // Scenario 3: Moving back to last stage - reactivate user
+            elseif ($isMovingToLastStage && $candidate->user_id) {
+                $user = $candidate->user;
 
-                    // Option 2: Keep account active but update role or permissions
-                    // $this->userAccountService->updateUserRole($user->id, 'candidate_on_hold');
+                if ($user) {
+                    // Check specific status instead of just is_active
+                    if ($user->status === 'inactive' || !$user->is_active) {
+                        $this->userAccountService->activateUser(
+                            $user->id,
+                            $userId,
+                            'Candidate returned to final hiring stage',
+                            $request?->ip(),
+                            $request?->userAgent()
+                        );
+                    } else {
+                        Log::debug('User already active, skipping activation', [
+                            'user_id' => $user->id,
+                            'status' => $user->status,
+                            'is_active' => $user->is_active,
+                        ]);
+                    }
+                }
+            }
+            // Scenario 4: Already at last stage with active user - ensure user is active
+            elseif ($isMovingToLastStage && $candidate->user_id) {
+                $user = $candidate->user;
 
-                    Log::info('User account deactivated as candidate moved back from last stage', [
-                        'candidate_id' => $candidate->id,
-                        'user_id' => $user->id,
-                        'stage_id' => $stage->id,
-                        'application_id' => $application->id,
-                    ]);
+                if ($user && !$user->is_active) {
+                    // User exists but is inactive - reactivate
+                    $this->userAccountService->activateUser(
+                        $user->id,
+                        $userId,
+                        'Candidate at final hiring stage',
+                        $request?->ip(),
+                        $request?->userAgent()
+                    );
                 }
             }
         } catch (\Exception $e) {
-            Log::error('Failed to handle user account status', [
+            Log::error('Failed to handle user account during stage movement', [
                 'candidate_id' => $candidate->id,
-                'stage_id' => $stage->id,
+                'stage_id' => $toStage->id,
                 'error' => $e->getMessage(),
+                'trace' => $e->getTraceAsString()
             ]);
+
+            // Don't throw exception to avoid rolling back the stage change
+            // The stage movement should succeed even if user handling fails
+            // You might want to notify admins about the user handling failure
         }
     }
 

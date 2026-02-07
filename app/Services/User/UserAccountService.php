@@ -2,9 +2,11 @@
 
 namespace App\Services\User;
 
+use App\Models\AuditLog;
 use App\Models\User;
 use App\Models\Candidate;
 use App\Models\Employee;
+use App\Models\UserSecurityLog;
 use App\Services\Auth\PasswordService;
 use App\Services\Role\RoleService;
 use Illuminate\Support\Facades\Hash;
@@ -42,6 +44,7 @@ class UserAccountService
                 'send_welcome_email' => true,
                 'force_password_reset' => true,
                 'is_active' => true,
+                'status' => 'active',
                 'created_by' => null,
                 'updated_by' => null,
                 'company_id' => null,
@@ -123,6 +126,11 @@ class UserAccountService
     {
         $password = $data['password'] ?? $this->passwordService->generateTemporaryPassword();
 
+        // Validate status if provided
+        $status = $options['status'] ?? 'active';
+        if (!$this->validateStatus($status)) {
+            throw new \Exception("Invalid status in user creation: '{$status}'");
+        }
         $userData = [
             'company_id' => $options['company_id'],
             'email' => $data['email'],
@@ -130,7 +138,9 @@ class UserAccountService
             'last_name' => $data['last_name'] ?? '',
             'password' => Hash::make($password),
             'is_active' => $options['is_active'],
+            'status' => $status,
             'created_by' => $options['created_by'],
+            'updated_by' => $options['created_by'],
             'createdon' => now(),
             'modifiedon' => now(),
         ];
@@ -166,6 +176,15 @@ class UserAccountService
 
         if (isset($options['company_id'])) {
             $updateData['company_id'] = $options['company_id'];
+        }
+
+        // Validate and update status if provided
+        if (isset($options['status'])) {
+            if (!$this->validateStatus($options['status'])) {
+                throw new \Exception("Invalid status in user update: '{$options['status']}'");
+            }
+            $updateData['status'] = $options['status'];
+            $updateData['is_active'] = in_array($options['status'], ['active', 'pending']);
         }
 
         if (!empty($updateData)) {
@@ -326,12 +345,6 @@ class UserAccountService
                 $user = $result['user'];
             }
 
-            // Update candidate status
-            $candidate->update([
-                'status' => 'hired',
-                'updated_by' => $createdBy,
-            ]);
-
             DB::commit();
 
             return [
@@ -444,6 +457,362 @@ class UserAccountService
             'new_password' => $sendEmail ? null : $newPassword, // Don't expose password if email sent
         ];
     }
+
+
+    /**
+     * Activate user account with audit logging
+     */
+    public function activateUser(
+        int $userId,
+        int $activatedBy,
+        ?string $reason = null,
+        ?string $ipAddress = null,
+        ?string $userAgent = null
+    ): array {
+        DB::beginTransaction();
+
+        try {
+            $user = User::find($userId);
+            if (!$user) {
+                throw new \Exception('User not found');
+            }
+
+            // Get old status from is_active
+            $oldStatus = $user->status;
+            $oldIsActive = $user->is_active;
+
+            // Update user - only update is_active since there's no status column
+            $user->update([
+                'is_active' => true,
+                'status' => 'active',
+                'reactivated_at' => now(),
+                'reactivation_reason' => $reason,
+                'deactivation_reason' => null,
+                'updated_by' => $activatedBy,
+                'modifiedon' => now(),
+            ]);
+
+            // Log to audit_logs
+            $this->logUserStatusChange(
+                $user,
+                $oldStatus,
+                'active',
+                $reason,
+                $activatedBy,
+                $ipAddress,
+                $userAgent
+            );
+
+            DB::commit();
+
+            Log::info('User account activated with audit log', [
+                'user_id' => $userId,
+                'activated_by' => $activatedBy,
+                'old_status' => $oldStatus,
+                'old_is_active' => $oldIsActive,
+                'reason' => $reason,
+                'ip_address' => $ipAddress,
+            ]);
+
+            return [
+                'success' => true,
+                'user' => $user->fresh(),
+                'action' => 'activated',
+                'audit_logged' => true,
+            ];
+        } catch (\Exception $e) {
+            DB::rollBack();
+            Log::error('Failed to activate user account', [
+                'user_id' => $userId,
+                'error' => $e->getMessage(),
+            ]);
+
+            throw new \Exception('Failed to activate user account: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Deactivate user account with audit logging
+     */
+    public function deactivateUser(
+        int $userId,
+        int $deactivatedBy,
+        ?string $reason = null,
+        ?string $ipAddress = null,
+        ?string $userAgent = null
+    ): array {
+        DB::beginTransaction();
+
+        try {
+            $user = User::find($userId);
+            if (!$user) {
+                throw new \Exception('User not found');
+            }
+
+            // Get old status from is_active
+            $oldStatus = $user->status;
+            $oldIsActive = $user->is_active;
+
+            // Update user - only update is_active since there's no status column
+            $user->update([
+                'is_active' => false,
+                'status' => 'inactive',
+                'deactivated_at' => now(),
+                'deactivation_reason' => $reason,
+                'reactivation_reason' => null,
+                'updated_by' => $deactivatedBy,
+                'modifiedon' => now(),
+            ]);
+
+            // Log to audit_logs
+            $this->logUserStatusChange(
+                $user,
+                $oldStatus,
+                'inactive',
+                $reason,
+                $deactivatedBy,
+                $ipAddress,
+                $userAgent
+            );
+
+            DB::commit();
+
+            return [
+                'success' => true,
+                'user' => $user->fresh(),
+                'action' => 'deactivated',
+                'audit_logged' => true,
+            ];
+        } catch (\Exception $e) {
+            DB::rollBack();
+            Log::error('Failed to deactivate user account', [
+                'user_id' => $userId,
+                'error' => $e->getMessage(),
+            ]);
+
+            throw new \Exception('Failed to deactivate user account: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Update user status (more flexible than activate/deactivate)
+     */
+    public function updateUserStatus(
+        int $userId,
+        string $newStatus, // 'active', 'inactive', 'suspended', 'terminated', etc.
+        int $changedBy,
+        ?string $reason = null,
+        ?string $ipAddress = null,
+        ?string $userAgent = null
+    ): array {
+        if (!$this->validateStatus($newStatus)) {
+            $validStatuses = array_keys($this->getStatusOptions());
+            throw new \Exception("Invalid status: '{$newStatus}'. Valid statuses: " . implode(', ', $validStatuses));
+        }
+
+        DB::beginTransaction();
+
+        try {
+            $user = User::find($userId);
+            if (!$user) {
+                throw new \Exception('User not found');
+            }
+
+            if (!$this->validateStatus($user->status)) {
+                // Log::warning('User has invalid current status', [
+                //     'user_id' => $userId,
+                //     'current_status' => $user->status,
+                // ]);
+                // You might want to set a default or handle this differently
+                throw new \Exception('User has invalid current status');
+            }
+
+            $oldStatus = $user->status;
+
+            // Determine is_active based on status
+            $isActive = in_array($newStatus, ['active', 'pending']); // Pending users might be active
+
+            $updateData = [
+                'status' => $newStatus,
+                'is_active' => $isActive,
+                'updated_by' => $changedBy,
+                'modifiedon' => now(),
+            ];
+
+            // Set appropriate timestamps
+            if ($newStatus === 'inactive' && $oldStatus !== 'inactive') {
+                $updateData['deactivated_at'] = now();
+                $updateData['deactivation_reason'] = $reason;
+                $updateData['reactivated_at'] = null;
+                $updateData['reactivation_reason'] = null;
+            } elseif ($newStatus === 'active' && $oldStatus !== 'active') {
+                $updateData['reactivated_at'] = now();
+                $updateData['reactivation_reason'] = $reason;
+                $updateData['deactivated_at'] = null;
+                $updateData['deactivation_reason'] = null;
+            } elseif ($newStatus === 'suspended') {
+                $updateData['deactivated_at'] = now();
+                $updateData['deactivation_reason'] = $reason ?: 'Account suspended';
+            }
+
+            $user->update($updateData);
+
+            // Log to audit_logs
+            $this->logUserStatusChange(
+                $user,
+                $oldStatus,
+                $newStatus,
+                $reason,
+                $changedBy,
+                $ipAddress,
+                $userAgent
+            );
+
+            DB::commit();
+
+            return [
+                'success' => true,
+                'user' => $user->fresh(),
+                'old_status' => $oldStatus,
+                'new_status' => $newStatus,
+                'audit_logged' => true,
+            ];
+        } catch (\Exception $e) {
+            DB::rollBack();
+            throw $e;
+        }
+    }
+
+
+    /**
+     * Log user status change to audit_logs
+     */
+    private function logUserStatusChange(
+        User $user,
+        string $oldStatus,
+        string $newStatus,
+        ?string $reason,
+        int $changedBy,
+        ?string $ipAddress = null,
+        ?string $userAgent = null
+    ): void {
+
+        // Prepare data for audit log
+        $oldValues = [
+            'is_active' => (bool)$user->is_active,
+            'status' => $oldStatus,
+            'deactivated_at' => $user->deactivated_at,
+            'reactivated_at' => $user->reactivated_at,
+        ];
+
+        $newValues = [
+            'is_active' => $newStatus === 'active',
+            'status' => $newStatus,
+        ];
+
+        // Set timestamps based on action
+        if ($newStatus === 'inactive') {
+            $newValues['deactivated_at'] = now();
+            $newValues['reactivated_at'] = null;
+
+            // Ensure deactivation_reason is set
+            if ($reason) {
+                $newValues['deactivation_reason'] = $reason;
+            }
+        } else {
+            $newValues['reactivated_at'] = now();
+            $newValues['deactivated_at'] = null;
+
+            // Ensure reactivation_reason is set
+            if ($reason) {
+                $newValues['reactivation_reason'] = $reason;
+            }
+        }
+
+        // Log to audit_logs table
+        AuditLog::create([
+            'user_id' => $changedBy, // Who performed the action
+            'actor_type' => 'user',
+            'event' => 'user_' . ($newStatus === 'active' ? 'activated' : 'deactivated'),
+            'entity_type' => 'users',
+            'entity_id' => $user->id, // Which user was affected
+            'old_values' => json_encode($oldValues),
+            'new_values' => json_encode($newValues),
+            'context' => $reason ?? 'User status changed',
+            'meta' => json_encode([
+                'ip_address' => $ipAddress,
+                'user_agent' => $userAgent,
+                'changed_by' => $changedBy,
+                'reason' => $reason,
+            ]),
+            'ip_address' => $ipAddress,
+            'company_id' => $user->company_id,
+            'created_at' => now(),
+        ]);
+
+        // Also log security event (for compliance)
+        if (class_exists(UserSecurityLog::class)) {
+            UserSecurityLog::create([
+                'user_id' => $user->id,
+                'event_type' => $newStatus === 'active' ? 'account_unlocked' : 'account_locked',
+                'ip_address' => $ipAddress,
+                'user_agent' => $userAgent,
+                'metadata' => json_encode([
+                    'changed_by' => $changedBy,
+                    'reason' => $reason,
+                    'old_status' => $oldStatus,
+                    'new_status' => $newStatus,
+                ]),
+                'created_by' => $changedBy,
+                'updated_by' => $changedBy,
+            ]);
+        }
+    }
+
+    /**
+     * Validate user status
+     */
+    private function validateStatus(string $status): bool
+    {
+        $validStatuses = ['active', 'inactive', 'suspended', 'terminated', 'pending'];
+        return in_array($status, $validStatuses);
+    }
+
+    /**
+     * Get available status options
+     */
+    public function getStatusOptions(): array
+    {
+        return [
+            'active' => ['label' => 'Active', 'description' => 'User can login and use the system'],
+            'inactive' => ['label' => 'Inactive', 'description' => 'User cannot login, account is disabled'],
+            'suspended' => ['label' => 'Suspended', 'description' => 'Temporary suspension, usually for policy violations'],
+            'terminated' => ['label' => 'Terminated', 'description' => 'Permanently terminated, usually for employment ending'],
+            'pending' => ['label' => 'Pending', 'description' => 'Awaiting activation or verification'],
+        ];
+    }
+
+    /**
+     * Public method to validate status (can be used by controllers, etc.)
+     */
+    public function isValidStatus(string $status): bool
+    {
+        return $this->validateStatus($status);
+    }
+
+    /**
+     * Get validation error message for status
+     */
+    public function getStatusValidationMessage(string $status): string
+    {
+        if ($this->validateStatus($status)) {
+            return "Status '{$status}' is valid.";
+        }
+
+        $validStatuses = array_keys($this->getStatusOptions());
+        return "Invalid status: '{$status}'. Must be one of: " . implode(', ', $validStatuses);
+    }
+
 
     /**
      * Send password reset notification

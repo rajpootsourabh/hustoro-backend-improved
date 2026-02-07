@@ -3,6 +3,16 @@
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
 
+
+// ADD THESE LINES AT THE VERY TOP
+error_reporting(E_ALL & ~E_WARNING & ~E_NOTICE & ~E_DEPRECATED);
+ini_set('display_errors', '0');
+ini_set('display_startup_errors', '0');
+
+// Clear output buffer
+while (ob_get_level()) {
+    ob_end_clean();
+}
 define('LARAVEL_START', microtime(true));
 
 /*

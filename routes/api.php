@@ -7,9 +7,12 @@ use App\Http\Controllers\Api\V1\Employee\EmployeeProfileController;
 use App\Http\Controllers\Api\V1\Candidate\CandidateController;
 use App\Http\Controllers\Api\V1\Company\CompanyController;
 use App\Http\Controllers\Api\V1\Company\CompanyStageController;
+use App\Http\Controllers\Api\V1\FileController;
 use App\Http\Controllers\Api\V1\JobPost\JobApplicationController;
 use App\Http\Controllers\Api\V1\JobPost\JobPostController;
+use App\Http\Controllers\Api\V1\SignedFileController;
 use App\Http\Controllers\Api\V1\TimeOff\TimeOffController;
+use App\Http\Controllers\Api\V1\UploadController;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 
@@ -280,6 +283,11 @@ Route::middleware(['jwt.verify', 'company.scope'])->group(function () {
             ->middleware('role:company_owner,manager,employee')
             ->name('jobs.store');
 
+        // Get job with statistics
+        Route::get('/list-with-stats', [JobPostController::class, 'getJobsWithStats'])
+            ->middleware('role:company_owner,manager,employee')
+            ->name('jobs.stats');
+
         // Search job posts
         Route::get('/search', [JobPostController::class, 'search'])
             ->middleware('role:company_owner,manager,employee,candidate')
@@ -445,6 +453,26 @@ Route::middleware(['jwt.verify', 'company.scope'])->group(function () {
     //     Route::get('/system-stats', [CompanyController::class, 'systemStats'])
     //         ->name('platform.system-stats');
     // });
+
+    // Upload routes
+    Route::prefix('uploads')->group(function () {
+        Route::post('/temp', [UploadController::class, 'uploadTemporary']);
+        Route::get('/limits', [UploadController::class, 'getUploadLimits']);
+    });
+});
+
+// Signed URL routes
+Route::prefix('files')->group(function () {
+    // Generate signed URLs (requires auth)
+    Route::middleware(['jwt.verify'])->group(function () {
+        Route::post('/signed/temp', [SignedFileController::class, 'generateTemporarySignedUrl']);
+        Route::post('/signed/public', [SignedFileController::class, 'generatePublicSignedUrl']);
+        Route::post('/signed/private', [SignedFileController::class, 'generatePrivateSignedUrl']);
+    });
+
+    // Serve signed files (no auth required - URL itself is the auth)
+    Route::get('/signed/{signature}', [SignedFileController::class, 'serveSigned'])
+        ->name('api.v1.files.signed');
 });
 
 // Fallback for undefined routes

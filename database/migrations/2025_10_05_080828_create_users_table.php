@@ -27,9 +27,14 @@ return new class extends Migration
 
             // Account state
             $table->boolean('is_active')->default(true);
-            $table->string('status')->default('active'); // active, inactive, suspended
+            $table->string('status', 50)->default('active'); // active, inactive, suspended
             $table->boolean('is_system')->default(false);
+
+            // Deactivation / Reactivation tracking
             $table->timestamp('deactivated_at')->nullable();
+            $table->timestamp('reactivated_at')->nullable();
+            $table->string('deactivation_reason', 500)->nullable();
+            $table->string('reactivation_reason', 500)->nullable();
 
             // Login security
             $table->timestamp('last_login_at')->nullable();

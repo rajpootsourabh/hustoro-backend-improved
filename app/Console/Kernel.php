@@ -27,10 +27,17 @@ class Kernel extends ConsoleKernel
         // You can add scheduled tasks for security settings if needed
         // Example: Check password expiry daily
         // $schedule->command('security:check-password-expiry')->daily();
+
         // Clean old audit logs daily
         $schedule->command('model:prune', [
             '--model' => [AuditLog::class],
         ])->daily();
+
+        // Cleanup temporary uploads every hour
+        $schedule->command('uploads:cleanup')->hourly();
+
+        // Or daily at 3 AM
+        // $schedule->command('uploads:cleanup')->dailyAt('03:00');
     }
 
     /**
